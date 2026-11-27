@@ -1,0 +1,89 @@
+name: Experiment ERA5 DTC boundary
+run-name: ERA5 DTC BJT boundary hours
+
+on:
+  push:
+    branches: [experiment/modis-20190923-dtc]
+    paths: [.github/workflows/experiment-era5-dtc-boundary.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: era5-land-repository-cache
+  cancel-in-progress: false
+
+jobs:
+  era5-land:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      EE_PROJECT: "ee-ygangxian"
+      EE_USER_CREDENTIALS_JSON_BASE64: "${{ secrets.EE_USER_CREDENTIALS_JSON_BASE64 }}"
+      EE_SERVICE_ACCOUNT_JSON_BASE64: "${{ secrets.EE_SERVICE_ACCOUNT_JSON_BASE64 }}"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Restore Earth Engine user credentials
+        shell: bash
+        run: |
+          if [ -n "$EE_USER_CREDENTIALS_JSON_BASE64" ]; then
+            mkdir -p "$HOME/.config/earthengine"
+            printf '%s' "$EE_USER_CREDENTIALS_JSON_BASE64" | base64 --decode > "$HOME/.config/earthengine/credentials"
+            chmod 600 "$HOME/.config/earthengine/credentials"
+            echo "Using Earth Engine user OAuth credentials."
+          elif [ -n "$EE_SERVICE_ACCOUNT_JSON_BASE64" ]; then
+            echo "Using Earth Engine service-account credentials."
+          else
+            echo "::error::Missing EE_USER_CREDENTIALS_JSON_BASE64 or EE_SERVICE_ACCOUNT_JSON_BASE64"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ERA5-Land worker dependencies
+        run: pip install earthengine-api google-auth requests numpy rasterio
+
+      - name: Fetch/reuse ERA5-Land hourly ROI cache
+        run: >-
+          python era5_worker.py
+          --start-date '2019-09-23T15:00:00Z'
+          --end-date '2019-09-24T00:00:00Z'
+          --bbox '99.86528182419725,38.6791139735,100.4761362174,39.39776620081703'
+          --region-name 'zhangye-dtc'
+
+      - name: Commit new ERA5-Land cache
+        run: |
+          if [ -n "$(git status --porcelain -- data/era5_land data/metadata/era5-land-index.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/era5_land data/metadata/era5-land-index.json
+            git commit -m "data: cache ERA5-Land zhangye-dtc 2019-09-23T15:00:00Z [skip vercel]"
+            git push origin HEAD:experiment/modis-20190923-dtc
+          else
+            echo "ERA5-Land cache already present; nothing to commit."
+          fi
+
+      - name: Remove temporary files
+        if: always()
+        run: rm -rf output/work
+
+      - name: Upload ERA5-Land result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: "era5-dtc-boundary"
+          path: |
+            output/era5_land/**/*.tif
+            output/result.json
+          if-no-files-found: warn
+          retention-days: 3
